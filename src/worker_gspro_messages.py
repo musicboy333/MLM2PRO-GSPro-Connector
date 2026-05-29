@@ -1,6 +1,5 @@
 import json
 import logging
-import re
 import traceback
 from threading import Event
 from PySide6.QtCore import Signal
@@ -13,11 +12,19 @@ class WorkerGSProMessages(WorkerBase):
     player_info = 201
     club_selected = Signal(object)
     gspro_message = Signal(object)
+    # Safety valve: if the buffer grows past this without yielding a complete,
+    # parseable message we assume the stream is corrupt and discard it rather
+    # than growing memory without bound.
+    max_buffer_size = 65536
 
     def __init__(self, gspro_connection: GSProConnect):
         super().__init__()
         self.gspro_connection = gspro_connection
         self.name = 'WorkerGSProMessages'
+        # Holds bytes received but not yet forming a complete JSON object, so a
+        # message split across TCP reads is reassembled instead of failing to parse.
+        self._buffer = ''
+        self._decoder = json.JSONDecoder()
 
     def run(self):
         self.started.emit()
@@ -35,8 +42,7 @@ class WorkerGSProMessages(WorkerBase):
                         self.gspro_message.emit(message)
                         self.__process_message(message)
                 except Exception as e:
-                    if not isinstance(e, ValueError):
-                        self.pause()
+                    self.pause()
                     traceback.print_exc()
                     logging.debug(f'Error in process {self.name}: {format(e)}, {traceback.format_exc()}')
                     self.error.emit((e, traceback.format_exc()))
@@ -44,13 +50,32 @@ class WorkerGSProMessages(WorkerBase):
 
     def __process_message(self, message):
         messages = {}
-        json_messages = re.split(r'(\{.*?})(?= *\{)', message.decode("utf-8"))
-        for json_message in json_messages:
-            if len(json_message) > 0:
-                logging.debug(f'__process_message json_message: {json_message}')
-                msg = json.loads(json_message)
+        self._buffer += message.decode("utf-8", errors="replace")
+        index = 0
+        length = len(self._buffer)
+        while index < length:
+            # Skip any whitespace (incl. separators) between concatenated objects.
+            while index < length and self._buffer[index].isspace():
+                index += 1
+            if index >= length:
+                break
+            try:
+                msg, end = self._decoder.raw_decode(self._buffer, index)
+            except ValueError:
+                # Either an incomplete object (wait for more data) or genuinely
+                # malformed JSON. Stop here; the remainder stays buffered.
+                break
+            index = end
+            try:
                 messages[str(msg['Code'])] = msg
                 # Check if club selection message
                 if msg['Code'] == WorkerGSProMessages.player_info:
                     self.club_selected.emit(msg)
+            except (KeyError, TypeError):
+                logging.debug(f'{self.name}: ignoring message without a Code field: {msg}')
+        # Retain whatever could not be parsed yet for the next read.
+        self._buffer = self._buffer[index:]
+        if len(self._buffer) > self.max_buffer_size:
+            logging.debug(f'{self.name}: discarding {len(self._buffer)} bytes of unparseable data')
+            self._buffer = ''
         return messages

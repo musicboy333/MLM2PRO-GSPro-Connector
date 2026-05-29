@@ -74,6 +74,9 @@ class GSProConnection(QObject):
         self.gspro_message.emit(message)
 
     def __setup_connection_thread(self):
+        # The connection worker is single-shot (it runs init_socket once), so tear
+        # down any previous instance and build a fresh one on every connect attempt.
+        self.__shutdown_connection_thread()
         self.thread = QThread()
         self.worker = WorkerThread(
             self.gspro_connect.init_socket, self.settings.ip_address, self.settings.port)
@@ -82,7 +85,9 @@ class GSProConnection(QObject):
         self.worker.result.connect(self.__connected)
         self.worker.error.connect(self.__error)
         # self.worker.finished.connect(self.__finished)
-        self.thread.started.connect(self.worker.run())
+        # NOTE: connect the bound method, not its return value. Calling run() here
+        # would execute the blocking socket connect on the GUI thread.
+        self.thread.started.connect(self.worker.run)
         self.thread.start()
 
     def __club_selecion_error(self, error):
@@ -119,11 +124,9 @@ class GSProConnection(QObject):
     def connect_to_gspro(self):
         if not self.connected:
             if self.__find_gspro_api_app():
-                if self.thread is None:
-                    self.__setup_connection_thread()
-                else:
-                    if not self.gspro_connect.connected():
-                        self.worker.run()
+                # Always (re)build the connection thread so reconnects run the
+                # socket connect on the worker thread, not the GUI thread.
+                self.__setup_connection_thread()
                 if self.gspro_messages_thread is None:
                     self.__setup_gspro_messages_thread()
                 self.gspro_messages_worker.start()
@@ -133,12 +136,19 @@ class GSProConnection(QObject):
                 self.__shutdown_gspro_start_thread()
 
     def disconnect_from_gspro(self):
-        if self.connected:
-            self.connected = False
-            self.__gspro_disconnected()
+        was_connected = self.connected
+        self.connected = False
+        # Always restore the UI and tear down the socket, even if we never finished
+        # connecting. A failed initial connect would otherwise leave the Connect
+        # button disabled and the status stuck on "Connecting...", forcing the user
+        # to restart the whole program.
+        self.__gspro_disconnected()
+        if self.send_shot_worker is not None:
             self.send_shot_worker.stop()
+        if self.gspro_messages_worker is not None:
             self.gspro_messages_worker.stop()
-            self.gspro_connect.terminate_session()
+        self.gspro_connect.terminate_session()
+        if was_connected:
             self.disconnected_from_gspro.emit()
 
     def __sending_shot(self):
@@ -235,6 +245,9 @@ class GSProConnection(QObject):
             self.send_shot_thread.wait()
             self.send_shot_thread = None
             self.send_shot_worker = None
+        self.__shutdown_connection_thread()
+
+    def __shutdown_connection_thread(self):
         if self.thread is not None:
             self.thread.quit()
             self.thread.wait()

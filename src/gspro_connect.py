@@ -1,7 +1,7 @@
 import socket
 import logging
 import json
-from threading import Event
+from threading import Event, Lock
 
 import select
 from PySide6.QtCore import QObject
@@ -14,6 +14,11 @@ from src.custom_exception import GSProConnectionTimeout, GSProConnectionUknownEr
 class GSProConnect(QObject):
 
     successful_send = 200
+    # Timeout (seconds) used while establishing the initial TCP connection.
+    connect_timeout = 5
+    # Timeout (seconds) for send/receive operations once connected. Kept generous
+    # so that a momentarily slow GSPro does not look like a dropped connection.
+    socket_timeout = 7
 
     def __init__(self, device_id, units, api_version) -> None:
         self._socket = None
@@ -22,19 +27,34 @@ class GSProConnect(QObject):
         self._api_version = api_version
         self._shot_number = 1
         self._connected = False
+        # A single TCP socket carries both shot acknowledgements and unsolicited
+        # GSPro messages (e.g. club selection), and it is read from two different
+        # worker threads. Serialise all socket access through this lock so the two
+        # threads cannot consume each other's bytes, which previously caused
+        # spurious timeouts and forced reconnects.
+        self._lock = Lock()
         super(GSProConnect, self).__init__()
 
     def init_socket(self, ip_address: str, port: int) -> None:
-        self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._socket.connect((ip_address, port))
-        self._socket.settimeout(2)
-        self._connected = True
+        with self._lock:
+            self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            # Bound the blocking connect() so a wrong IP/port or a missing GSPro
+            # cannot hang the worker for the OS default (~20s+).
+            self._socket.settimeout(self.connect_timeout)
+            self._socket.connect((ip_address, port))
+            # Switch to the (longer) operational timeout for subsequent traffic.
+            self._socket.settimeout(self.socket_timeout)
+            self._connected = True
 
     def connected(self):
         return self._connected
 
     def send_msg(self, payload, attempts=2):
-        if self._connected:
+        if not self._connected:
+            return None
+        with self._lock:
+            if self._socket is None:
+                return None
             for attempt in range(attempts):
                 try:
                     logging.info(f"Sending to GSPro data: {payload}")
@@ -78,14 +98,28 @@ class GSProConnect(QObject):
 
     def check_for_message(self):
         message = bytes(0)
-        if self._connected:
-            read_socket, write_socket, error_socket = select.select([self._socket], [], [], 0)
+        if not self._connected:
+            return message
+        with self._lock:
+            if self._socket is None:
+                return message
+            read_socket, _, _ = select.select([self._socket], [], [], 0)
             while read_socket:
-                message = message + self._socket.recv(1024)
-                read_socket, write_socket, error_socket = select.select([self._socket], [], [], 0)
+                chunk = self._socket.recv(1024)
+                if len(chunk) == 0:
+                    # Peer performed an orderly shutdown.
+                    raise GSProConnectionGSProClosedConnection("GSPro closed the connection")
+                message = message + chunk
+                read_socket, _, _ = select.select([self._socket], [], [], 0)
         return message
 
     def terminate_session(self):
-        if self._socket:
-            self._socket.close()
+        with self._lock:
             self._connected = False
+            if self._socket is not None:
+                try:
+                    self._socket.close()
+                except OSError:
+                    pass
+                finally:
+                    self._socket = None
