@@ -11,7 +11,21 @@ from src.bluetooth.bluetooth_device_base import BluetoothDeviceBase
 from src.bluetooth.bluetooth_device_service import BluetoothDeviceService
 from src.bluetooth.bluetooth_utils import BluetoothUtils
 from src.bluetooth.mlm2pro_encryption import MLM2PROEncryption
-from src.bluetooth.mlm2pro_secret import MLM2PROSecret
+# mlm2pro_secret.py is a private, gitignored file held by the upstream maintainer
+# (it contains the MLM2PRO API secret). It is absent from public clones, so import
+# it optionally: the app still starts and non-MLM2PRO devices (e.g. Garmin R10)
+# work fully. MLM2PRO authentication fails with a clear error only if actually used.
+try:
+    from src.bluetooth.mlm2pro_secret import MLM2PROSecret
+except ImportError:
+    class MLM2PROSecret:
+        @staticmethod
+        def decrypt(value):
+            raise RuntimeError(
+                "MLM2PRO support is unavailable in this build: the private "
+                "'mlm2pro_secret' module is not present. This build supports other "
+                "launch monitors (e.g. Garmin R10)."
+            )
 from src.bluetooth.mlm2pro_web_api import MLM2PROWebApi
 
 
