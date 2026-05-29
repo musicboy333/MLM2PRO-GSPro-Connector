@@ -3,7 +3,14 @@ import os
 import cv2
 import numpy as np
 import pyqtgraph as pg
-import tesserocr
+# tesserocr provides the screen-reading (OCR) used by screenshot-based launch
+# monitors. It is an optional dependency: builds for direct-connect monitors
+# (e.g. Garmin R10) do not need it. Import lazily so the app still starts when
+# tesserocr is not installed; ocr_image() raises a clear error if OCR is used.
+try:
+    import tesserocr
+except ImportError:
+    tesserocr = None
 from PIL import Image, ImageOps
 from pyqtgraph import ViewBox
 from src.ball_data import BallData, BallMetrics
@@ -191,6 +198,12 @@ class ScreenshotBase(ViewBox):
                 train_file = 'voicecaddiesc4'
 
         logging.debug(f"Using {train_file}.traineddata for OCR")
+        if tesserocr is None:
+            raise RuntimeError(
+                "Screen-reading (OCR) is not available: the 'tesserocr' package is "
+                "not installed in this build. This build supports launch monitors that "
+                "connect directly (e.g. Garmin R10), but not screenshot/OCR-based monitors."
+            )
         tesserocr_api = tesserocr.PyTessBaseAPI(psm=tesserocr.PSM.SINGLE_WORD, lang=train_file, path='.\\')
         try:
             pil_img = Image.fromarray(self.screenshot_image).convert('RGB')

@@ -1,6 +1,11 @@
 import cv2
 import numpy as np
-from tesserocr import PyTessBaseAPI
+# Optional: tesserocr is only needed for OCR-based launch monitors. Fall back to
+# a plain base class so this module stays importable in builds without tesserocr.
+try:
+    from tesserocr import PyTessBaseAPI
+except ImportError:
+    PyTessBaseAPI = object
 
 class TesserocrCVImage(PyTessBaseAPI):
 

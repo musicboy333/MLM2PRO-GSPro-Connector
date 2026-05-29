@@ -8,7 +8,6 @@ from src.ctype_screenshot import ScreenMirrorWindow, ScreenshotOfWindow
 from src.device import Device
 from src.screenshot_base import ScreenshotBase
 from src.settings import Settings, LaunchMonitor
-import tesserocr
 
 
 class Screenshot(ScreenshotBase):
