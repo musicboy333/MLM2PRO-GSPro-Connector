@@ -206,7 +206,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         webbrowser.open(url, new=2) # 2 = open in new tab
 
     def __gspro_connect(self):
-        if self.gspro_connection.is_active():
+        if self.gspro_connection.connected:
             self.gspro_connection.disconnect_from_gspro()
         else:
             self.gspro_connection.connect_to_gspro()

@@ -17,11 +17,6 @@ the app buildable from a clean clone.
   synchronisation, so threads consumed each other's bytes and produced spurious
   timeouts that tore down the connection. All socket access is now serialised
   through a lock in `GSProConnect`.
-- **Auto-reconnect instead of a freezing popup.** Connection errors used to pop a
-  modal dialog; during a GSPro course load (GSPro is fullscreen) that dialog hid
-  behind GSPro and froze the connector, requiring a manual restart of both apps.
-  The connector now shows "Reconnecting…" and retries automatically every 3s
-  until GSPro is back, with the button acting as a live Cancel.
 - **Stuck "Connecting…" state.** A failed initial connect left the Connect button
   disabled forever (forcing an app restart); the UI is now always restored.
 - **100% CPU spin** when GSPro closed the connection (a closed socket reads as
@@ -34,6 +29,18 @@ the app buildable from a clean clone.
   connected `None` as the slot. Fixed here and in `RoisForm` / `RoisExPuttForm`.
 - Socket recv timeout raised from 2s to 7s and a 5s connect timeout added;
   `terminate_session()` made idempotent with proper cleanup.
+
+### Reverted — automatic reconnect (was commit `1a211e3`)
+- An earlier attempt replaced the modal connection-error dialogs with a silent
+  auto-reconnect that retried the socket every 3s. **This was reverted.** Field
+  testing showed the premise was wrong: when GSPro drops the API connection it
+  does **not** recover on its own — the API Connect interface must be **manually
+  reset inside GSPro** before any reconnect can succeed. The silent loop could
+  therefore never recover, and it removed the dialog that tells the user to do
+  the reset, so the app appeared "connected" while silently failing to send
+  shots. The actionable error dialogs ("Start/restart API Connect from GSPro,
+  press Connect to reconnect") are restored. The shared-socket lock fix above —
+  the actual root cause of the resets — is kept.
 
 ### Fixed — buildable from a clean clone
 - **`tesserocr` is now optional.** It is only used by screenshot/OCR-based
