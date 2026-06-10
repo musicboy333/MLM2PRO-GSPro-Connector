@@ -42,6 +42,42 @@ the app buildable from a clean clone.
   press Connect to reconnect") are restored. The shared-socket lock fix above —
   the actual root cause of the resets — is kept.
 
+### Fixed — native crash root cause identified: Qt Bluetooth (PySide6 upgraded)
+- With crash logging deployed (see below), the 2026-06-09 round captured the
+  native crash twice. `faulthandler` showed **no Python thread faulting** — the
+  access violation occurs on a pure native thread. Analysis of the Windows
+  WER minidumps (`%LOCALAPPDATA%\CrashDumps`, `tools/analyze_dump.py`) shows
+  the identical faulting stack in **all four dumps across 2026-06-01/06/09**:
+  an exception raised from **`Qt6Bluetooth.dll`** (frames `+0x37637` /
+  `+0xc6548`) on a WinRT Bluetooth callback thread — a bug inside Qt 6.7.3's
+  Windows BLE backend used to talk to the Garmin R10, not in this app's code.
+- **PySide6/shiboken6 upgraded 6.7.3 → 6.11.1** to pick up two years of Qt
+  Bluetooth WinRT fixes. App start, GUI, and all Bluetooth module imports
+  verified against 6.11.1.
+- Side discovery from the same incident: when the crash dialog is up, the
+  app's other threads keep running for ~40s (a putt sent during the crash
+  window still reached GSPro), and the "Microsoft .NET Framework" unhandled
+  exception dialog + 64 duplicated putts seen in GSPro were **downstream
+  effects in GSPro Connect** after our process died — the connector log shows
+  every putt was sent exactly once.
+- Added `tools/analyze_dump.py` (parses WER minidumps; maps the faulting
+  thread's stack to modules) for future native-crash triage.
+
+### Added — crash diagnostics (native "has stopped working" crash)
+- Field testing surfaced a separate failure from the connection resets: the app
+  dies with a Windows "MLM2Pro-GSPro-Connector.exe has stopped working" dialog,
+  leaving the session log ending abruptly mid-stream with no Python error. The
+  Windows Application event log identifies it as a native access violation
+  (`KERNELBASE.dll`, `0xC0000005`, identical fault offset across occurrences) —
+  i.e. a fault in a C extension (bleak/WinRT BLE or sockets), not a Python
+  exception. The windowed (`-w`) build discards stderr, so the trace was lost.
+- **New `src/crash_logging.py`**, installed first thing in `main()`. It enables
+  `faulthandler` (dumps the Python stack of every thread on a native fault) and
+  installs `sys.excepthook` / `threading.excepthook`, all writing to
+  `appdata/logs/crash.log`. That file is opened in **append** mode and is never
+  truncated on launch (unlike the session log), so the trace survives the restart
+  that follows a crash. Purely additive — no existing code path is changed.
+
 ### Fixed — buildable from a clean clone
 - **`tesserocr` is now optional.** It is only used by screenshot/OCR-based
   monitors (not the Garmin R10). The hard import previously prevented the app

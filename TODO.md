@@ -16,6 +16,21 @@ Outstanding work for this fork. See `CHANGELOG.md` for what's already done and
       unlinks it unless history is enabled), so a crash that forces a restart wipes
       its own log. History mode timestamps each file and preserves it.
 
+## Native crash ("has stopped working") — ROOT CAUSE FOUND, FIX DEPLOYED FOR TEST
+- [x] Reproduced with crash logging enabled (2026-06-09, two crashes captured).
+      `faulthandler` showed no Python thread faulting → native thread.
+- [x] WER minidumps in `%LOCALAPPDATA%\CrashDumps` analyzed with the new
+      `tools/analyze_dump.py`: all four dumps (06-01, 06-06, 06-09 x2) fault at
+      the identical spot inside **Qt6Bluetooth.dll** (Qt 6.7.3 WinRT BLE backend)
+      — a Qt library bug, not app code.
+- [x] **PySide6 upgraded 6.7.3 → 6.11.1** (two years of Qt Bluetooth fixes);
+      requirements.txt updated; app launch + Bluetooth imports verified; exe rebuilt.
+- [ ] **Validate over real rounds**: no more "has stopped working" crashes on the
+      6.11.1 build. If it still crashes, rerun `tools/analyze_dump.py` on the new
+      dump — the offsets will differ on the new Qt; if Qt6Bluetooth still faults,
+      escalate: try Qt's `darwin`-style workaround of serialising BLE polls, or
+      report upstream to Qt with the dump.
+
 ## Connection architecture (nice to have)
 - [ ] Single reader thread for the GSPro socket that dispatches by message code
       (200 ack vs 201 player/club), so shot acks and async messages can't be read
