@@ -51,7 +51,8 @@ class BluetoothDeviceService(QObject):
             return
         logging.debug(f'Connected to service {self._service.serviceUuid().toString()}')
         self._service.stateChanged.connect(self.__service_state_changed)
-        self._service.characteristicChanged.connect(self._notification_handler)
+        if self._notification_handler is not None:
+            self._service.characteristicChanged.connect(self._notification_handler)
         print(f'Discovering service details {self._service.serviceUuid().toString()}')
         logging.debug(f'Discovering service details {self._service.serviceUuid().toString()}')
         QTimer().singleShot(250, lambda: self._service.discoverDetails())

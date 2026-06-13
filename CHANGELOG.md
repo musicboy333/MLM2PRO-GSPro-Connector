@@ -63,6 +63,20 @@ the app buildable from a clean clone.
 - Added `tools/analyze_dump.py` (parses WER minidumps; maps the faulting
   thread's stack to modules) for future native-crash triage.
 
+### Fixed — R10 won't connect after the PySide6 upgrade (regression)
+- The 6.11.1 upgrade above fixed the native crash but broke R10 connection at
+  service setup. PySide6 6.11.1 made signal `.connect()` stricter: passing a
+  `None` slot now raises `TypeError: Expected signal or callable, got "NoneType"`
+  (6.7.3 silently tolerated it). `BluetoothDeviceService.connect_to_service`
+  connected `characteristicChanged` to `self._notification_handler`
+  unconditionally, but the R10's read-only Device Information service (`180a`,
+  the first service connected) is created with `notification_handler=None`. So
+  every connect attempt died immediately on the main thread, the device closed
+  the link (`RemoteHostClosedError`), and the app looped scan→connect→crash.
+- Fix: only connect `characteristicChanged` when a notification handler exists,
+  mirroring the existing guard for the read handler. One-line change in
+  `src/bluetooth/bluetooth_device_service.py`.
+
 ### Added — crash diagnostics (native "has stopped working" crash)
 - Field testing surfaced a separate failure from the connection resets: the app
   dies with a Windows "MLM2Pro-GSPro-Connector.exe has stopped working" dialog,
