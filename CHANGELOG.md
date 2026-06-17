@@ -11,6 +11,29 @@ upstream**.
 Focus: eliminate the recurring "have to reset the connector" problem, and make
 the app buildable from a clean clone.
 
+### Fixed — native crash TRUE root cause: cross-thread GUI access (supersedes the PySide6-upgrade theory below)
+- The PySide6 6.7.3 → 6.11.1 upgrade did **not** eliminate the native crash — it
+  only changed its signature. A round on 2026-06-16 (all on the post-upgrade
+  build) crashed **3 times** in ~25 minutes. `tools/analyze_dump.py` on the three
+  WER dumps showed the fault had **moved from `Qt6Bluetooth.dll` to `Qt6Core.dll`**
+  (two access violations) plus one **`0xC0000374` STATUS_HEAP_CORRUPTION** in
+  `ntdll` — the classic signature of memory corruption, not a Python error.
+- **Root cause:** the R10 device `QObject` is moved to its own `QThread`
+  (`bluetooth_device_base.py`), so BLE notifications and signal `emit`s run on
+  that worker thread. `_setup_device_signals` connected `launch_monitor_event`
+  and `update_battery` to slots that call `QLabel.setText`/`setStyleSheet`. The
+  `faulthandler` stacks show those widget calls executing **inline on the BLE
+  worker thread** (as children of `emit`), i.e. Qt GUI mutated off the main
+  thread — undefined behaviour, and the direct cause of the heap corruption.
+  PySide 6.11.1's signal-wrapper change resolved these auto-connections to
+  `DirectConnection`, which is why the crash got worse after the upgrade.
+- **Fix:** force `Qt.ConnectionType.QueuedConnection` on the five GUI-touching
+  device signals (status_update, error, connected, update_battery,
+  launch_monitor_event) in `src/device_launch_monitor_bluetooth_base.py`, so Qt
+  marshals every UI update onto the main thread's event loop. The scanners are
+  unaffected (they live on the main thread). Pending field validation over a
+  full round.
+
 ### Fixed — connection stability (the resets)
 - **Shared-socket race (root cause).** The single GSPro TCP socket was read by
   three threads (shot sender, message poller, R10 relay server) with no

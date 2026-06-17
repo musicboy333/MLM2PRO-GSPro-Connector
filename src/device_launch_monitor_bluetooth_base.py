@@ -2,7 +2,7 @@ import json
 import logging
 
 from PySide6.QtBluetooth import QBluetoothDeviceInfo
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QMessageBox
 from src.ball_data import BallData
 from src.bluetooth.bluetooth_device_rssi_scanner import BluetoothDeviceRssiScanner
@@ -83,12 +83,19 @@ class DeviceLaunchMonitorBluetoothBase(DeviceBase):
         self.main_window.launch_monitor_battery_label.setStyleSheet(f"QLabel {{ background-color : white; color : white; }}")
 
     def _setup_device_signals(self) -> None:
-        self._device.status_update.connect(self.__device_status_update)
-        self._device.error.connect(self.__device_error)
-        self._device.connected.connect(self.__device_connected)
-        self._device.update_battery.connect(self.__update_battery)
+        # The device object lives on its own QThread (see BluetoothDeviceBase),
+        # so these signals are emitted from the BLE worker thread. The slots
+        # below all mutate GUI widgets, which must only be touched on the main
+        # thread. Force QueuedConnection so Qt marshals each call onto the GUI
+        # thread's event loop instead of running it inline on the BLE thread
+        # (PySide's auto connection resolves these to DirectConnection, which
+        # caused native heap corruption / access violations).
+        self._device.status_update.connect(self.__device_status_update, Qt.ConnectionType.QueuedConnection)
+        self._device.error.connect(self.__device_error, Qt.ConnectionType.QueuedConnection)
+        self._device.connected.connect(self.__device_connected, Qt.ConnectionType.QueuedConnection)
+        self._device.update_battery.connect(self.__update_battery, Qt.ConnectionType.QueuedConnection)
         self._device.shot.connect(self.main_window.gspro_connection.send_shot_worker.run)
-        self._device.launch_monitor_event.connect(self.__launch_monitor_event)
+        self._device.launch_monitor_event.connect(self.__launch_monitor_event, Qt.ConnectionType.QueuedConnection)
 
     def __launch_monitor_event(self, event: str) -> None:
         self.main_window.launch_monitor_event_label.setText(f"LM: {event}")
