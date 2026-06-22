@@ -31,8 +31,11 @@ the app buildable from a clean clone.
   device signals (status_update, error, connected, update_battery,
   launch_monitor_event) in `src/device_launch_monitor_bluetooth_base.py`, so Qt
   marshals every UI update onto the main thread's event loop. The scanners are
-  unaffected (they live on the main thread). Pending field validation over a
-  full round.
+  unaffected (they live on the main thread).
+- **Validated 2026-06-20:** a full ~2.5-hour round (19:11–21:49) on the fixed
+  build with **zero crashes** — no new WER dumps, no `crash.log` faults (the
+  faulthandler armed at launch and never fired), no BLE drops, clean shutdown.
+  The same build crashed 3 times in 25 minutes before the fix.
 
 ### Fixed — connection stability (the resets)
 - **Shared-socket race (root cause).** The single GSPro TCP socket was read by
