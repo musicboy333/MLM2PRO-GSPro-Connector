@@ -16,20 +16,63 @@ Outstanding work for this fork. See `CHANGELOG.md` for what's already done and
       unlinks it unless history is enabled), so a crash that forces a restart wipes
       its own log. History mode timestamps each file and preserves it.
 
-## Native crash ("has stopped working") — ROOT CAUSE FOUND, FIX DEPLOYED FOR TEST
-- [x] Reproduced with crash logging enabled (2026-06-09, two crashes captured).
-      `faulthandler` showed no Python thread faulting → native thread.
-- [x] WER minidumps in `%LOCALAPPDATA%\CrashDumps` analyzed with the new
-      `tools/analyze_dump.py`: all four dumps (06-01, 06-06, 06-09 x2) fault at
-      the identical spot inside **Qt6Bluetooth.dll** (Qt 6.7.3 WinRT BLE backend)
-      — a Qt library bug, not app code.
-- [x] **PySide6 upgraded 6.7.3 → 6.11.1** (two years of Qt Bluetooth fixes);
-      requirements.txt updated; app launch + Bluetooth imports verified; exe rebuilt.
-- [ ] **Validate over real rounds**: no more "has stopped working" crashes on the
-      6.11.1 build. If it still crashes, rerun `tools/analyze_dump.py` on the new
-      dump — the offsets will differ on the new Qt; if Qt6Bluetooth still faults,
-      escalate: try Qt's `darwin`-style workaround of serialising BLE polls, or
-      report upstream to Qt with the dump.
+## Native crash ("has stopped working")
+
+There were **two** distinct native crashes sharing one symptom. The first is
+fixed and validated; the second is still open.
+
+### Crash A — off-main-thread GUI writes — FIXED AND VALIDATED (2026-08-02)
+- [x] Crash logging + `faulthandler` + WER minidump analysis (`tools/analyze_dump.py`).
+- [x] Ruled out, in order: the PySide6 6.7.3 → 6.11.1 upgrade (only changed the
+      signature), plain `QueuedConnection` (06-16), and `super().__init__()`
+      (07-12) — each necessary or harmless, none sufficient.
+- [x] **Root cause:** PySide6 6.11.1 silently dispatches a `QueuedConnection`
+      slot on the *sender's* thread when the slot is a name-mangled `__` bound
+      method. Bisected with a standalone `QThread` repro.
+- [x] **Fixed** by renaming those slots to single underscore (commit `f0c877c`).
+- [x] **Validated on hardware 2026-08-02:** 1,047 THREAD-CHECK calls across six
+      sessions, all `on_gui_thread=True`; signature absent from all dumps.
+- [ ] Once Crash B is closed too, strip the THREAD-CHECK diagnostic from
+      `device_launch_monitor_bluetooth_base.py`.
+
+### Crash B — access violation inside Qt6Bluetooth.dll — OPEN
+Present since 2026-06-09; was masked by Crash A. Five crashes on 2026-08-02
+(pids 25328/23520/12540/25492/31404), **all five dumps identical**:
+`EXCEPTION_ACCESS_VIOLATION` at `KERNELBASE.dll +0xc1ada`, raised from
+`Qt6Bluetooth.dll +0x39627` / `+0xcb8cc`; `faulthandler` reports **no
+`Current thread`**, i.e. a native thread with no Python frames. Four of the
+five session logs end mid-BLE traffic.
+
+- [ ] **Leading theory — split thread affinity in the Qt Bluetooth object graph.**
+      `BluetoothDeviceBase.__init__` moves the *device* QObject to a BLE thread,
+      but the Qt objects it owns stay on main: `connect_device()` is called from
+      the main thread (`device_launch_monitor_bluetooth_r10.py`), so
+      `QLowEnergyController.createCentral()` and `_heartbeat_timer` get main
+      affinity, and the three `BluetoothDeviceService` wrappers are constructed
+      parentless in `R10Device.__init__` *before* the `moveToThread`, so they are
+      never moved. Every signal between them is then cross-thread and
+      auto-resolves to Queued, which runs the *work* on the BLE thread against
+      *objects* owned by main:
+      - `_heartbeat_timer.timeout` → `_heartbeat` ⇒ `writeCharacteristic` on a
+        main-affine service from the BLE thread;
+      - `discoveryFinished` → `__connect_to_services` ⇒ `createServiceObject()`
+        on a main-affine controller from the BLE thread;
+      - `characteristicChanged` → `_interface_handler` ⇒ BLE writes issued from
+        the BLE thread.
+      `QLowEnergyController`/`QLowEnergyService` are not thread-safe, so this is
+      unsynchronised concurrent access to Qt's WinRT BLE internals. Not yet
+      proven by a fix.
+- [ ] **Proposed fix:** drop the `moveToThread` in `bluetooth_device_base.py` so
+      the device is main-affine like the four Qt objects it owns — align the one
+      object that is out of place rather than move the four. `QLowEnergyController`
+      is fully async so nothing blocks the UI, and shot sending already hops to
+      `send_shot_worker` on its own thread.
+- [ ] **Secondary suspect:** `BluetoothDeviceRssiScanner` runs a full
+      `QBluetoothDeviceDiscoveryAgent` scan **every 5 s** on the main thread for
+      the whole session, concurrent with the live connection. Cheap to disable as
+      an experiment — it only paints the RSSI label. Note `__update_rssi` logs
+      only when the value *changes*, so scan activity is invisible in the logs and
+      could not be correlated with the crash times; consider logging each scan.
 
 ## Connection architecture (nice to have)
 - [ ] Single reader thread for the GSPro socket that dispatches by message code
