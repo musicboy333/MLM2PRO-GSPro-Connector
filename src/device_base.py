@@ -6,7 +6,14 @@ from src.log_message import LogMessageTypes, LogMessageSystems
 class DeviceBase(QObject):
 
     def __init__(self, main_window):
-        super(QObject, self).__init__()
+        # NOTE: must be super().__init__(), NOT super(QObject, self).__init__().
+        # The latter skips QObject.__init__ in the MRO, leaving the controller
+        # QObject uninitialized with no valid thread affinity. That caused
+        # QueuedConnection slots (launch_monitor_event/update_battery) to be
+        # dispatched on the BLE sender thread instead of the GUI thread, so
+        # QLabel.setText/setStyleSheet ran off the main thread -> native heap
+        # corruption / access-violation crashes. See crash_logging THREAD-CHECK.
+        super().__init__()
         self.device_thread = None
         self.device_worker = None
         self.main_window = main_window
