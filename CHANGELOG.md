@@ -11,7 +11,46 @@ upstream**.
 Focus: eliminate the recurring "have to reset the connector" problem, and make
 the app buildable from a clean clone.
 
-### Fixed — native crash TRUE root cause: cross-thread GUI access (supersedes the PySide6-upgrade theory below)
+### Fixed — cross-thread GUI access, ACTUAL root cause: name-mangled slots defeat QueuedConnection (supersedes the two sections below)
+- The `QueuedConnection` change below was necessary but **could never work on its
+  own**, and neither could the `super().__init__()` fix: after both were applied
+  the crash still recurred (2026-06-30, 07-12, 07-21) with the same
+  access-violation-inside-`__launch_monitor_event` signature, and the THREAD-CHECK
+  diagnostic logged **every** GUI-slot call as `on_gui_thread=False`.
+- **Root cause:** PySide6 6.11.1 fails to bind the receiver's thread affinity for
+  a `QueuedConnection` whose slot is a **name-mangled (`__`-prefixed) bound
+  method**, and silently dispatches the slot on the **sender's** thread instead —
+  here the BLE worker thread. Every crashing slot was `__`-mangled, so the widget
+  writes ran off the main thread no matter how correctly the connection and the
+  receiver were set up. Proven with a faithful standalone `QThread` repro that
+  bisected to the single variable of the slot **name**: `__name` dispatches on the
+  sender's thread, `_name` and public names dispatch on the receiver's.
+- **Fix:** rename the five cross-thread device-signal slots in
+  `src/device_launch_monitor_bluetooth_base.py` from `__X` to `_X` (both the
+  `def` and the `.connect()` target), plus MLM2PRO's `__token_expiry_status`,
+  which also gains an explicit `QueuedConnection`.
+- Note: `QMetaObject.invokeMethod` is not an alternative here — in PySide6 6.11.1
+  it does not accept a Python callable, only a `member` string.
+- **Validated 2026-08-02** on real hardware: **1,047 THREAD-CHECK calls across six
+  sessions, every one `on_gui_thread=True`** (previously 560/560 `False`), and the
+  `_launch_monitor_event`/`_update_battery` frame is **absent from all crash
+  dumps**. This class of crash is resolved.
+- **Not the whole story.** That same round still crashed 5 times, but with a
+  different, older signature: an access violation raised from `Qt6Bluetooth.dll`
+  on a native thread with **no Python frames** (`faulthandler` reports no
+  `Current thread`). That is the original 2026-06-09 crash, which had been masked
+  by the louder GUI-thread bug and is **still open** — see TODO.md.
+
+### Fixed — QObject initialisation in `DeviceBase`
+- `src/device_base.py` called `super(QObject, self).__init__()`, which resolves to
+  the class *after* `QObject` in the MRO (`object`) and therefore **skipped
+  `QObject.__init__` entirely**, leaving every device controller uninitialised
+  with no valid thread affinity. Now `super().__init__()`.
+- This was initially believed to be the crash fix; a subsequent round disproved
+  that (see above). It is kept because it is strictly correct, and correct
+  affinity is a precondition for the rename fix above to do its job.
+
+### Fixed — native crash: cross-thread GUI access (supersedes the PySide6-upgrade theory below)
 - The PySide6 6.7.3 → 6.11.1 upgrade did **not** eliminate the native crash — it
   only changed its signature. A round on 2026-06-16 (all on the post-upgrade
   build) crashed **3 times** in ~25 minutes. `tools/analyze_dump.py` on the three

@@ -1,6 +1,7 @@
 from typing import Optional
 
 from PySide6.QtBluetooth import QBluetoothDeviceInfo
+from PySide6.QtCore import Qt
 
 from src.bluetooth.mlm2pro_device import MLM2PRODevice, TokenExpiryStates
 from src.device_launch_monitor_bluetooth_base import DeviceLaunchMonitorBluetoothBase
@@ -33,8 +34,11 @@ class DeviceLaunchMonitorBluetoothMLM2PRO(DeviceLaunchMonitorBluetoothBase):
 
     def _setup_device_signals(self) -> None:
         super()._setup_device_signals()
-        self._device.token_expiry.connect(self.__token_expiry_status)
+        # Single-underscore (not name-mangled) so PySide6 binds the GUI-thread
+        # receiver for this cross-thread (BLE) signal -- see the note in
+        # DeviceLaunchMonitorBluetoothBase._setup_device_signals.
+        self._device.token_expiry.connect(self._token_expiry_status, Qt.ConnectionType.QueuedConnection)
 
-    def __token_expiry_status(self, status: TokenExpiryStates, token_expiry_date: str) -> None:
+    def _token_expiry_status(self, status: TokenExpiryStates, token_expiry_date: str) -> None:
         self.main_window.token_expiry_label.setText(f"Auth: {token_expiry_date}")
         self.main_window.token_expiry_label.setStyleSheet(f"QLabel {{ background-color : {status}; color : white; }}")

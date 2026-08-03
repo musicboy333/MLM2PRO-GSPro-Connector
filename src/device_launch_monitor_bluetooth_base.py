@@ -1,9 +1,10 @@
 import json
 import logging
+import threading
 
 from PySide6.QtBluetooth import QBluetoothDeviceInfo
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtCore import Qt, QTimer, QThread
+from PySide6.QtWidgets import QApplication, QMessageBox
 from src.ball_data import BallData
 from src.bluetooth.bluetooth_device_rssi_scanner import BluetoothDeviceRssiScanner
 from src.bluetooth.bluetooth_device_scanner import BluetoothDeviceScanner
@@ -86,18 +87,47 @@ class DeviceLaunchMonitorBluetoothBase(DeviceBase):
         # The device object lives on its own QThread (see BluetoothDeviceBase),
         # so these signals are emitted from the BLE worker thread. The slots
         # below all mutate GUI widgets, which must only be touched on the main
-        # thread. Force QueuedConnection so Qt marshals each call onto the GUI
-        # thread's event loop instead of running it inline on the BLE thread
-        # (PySide's auto connection resolves these to DirectConnection, which
-        # caused native heap corruption / access violations).
-        self._device.status_update.connect(self.__device_status_update, Qt.ConnectionType.QueuedConnection)
-        self._device.error.connect(self.__device_error, Qt.ConnectionType.QueuedConnection)
-        self._device.connected.connect(self.__device_connected, Qt.ConnectionType.QueuedConnection)
-        self._device.update_battery.connect(self.__update_battery, Qt.ConnectionType.QueuedConnection)
+        # thread. QueuedConnection is required so Qt marshals each call onto the
+        # GUI thread's event loop instead of running it inline on the BLE thread.
+        #
+        # CRITICAL: these slots must NOT be name-mangled (double-underscore
+        # "__name") methods. PySide6 6.11.1 fails to bind the receiver's thread
+        # affinity when a QueuedConnection targets a mangled bound method, and
+        # silently dispatches the slot on the SENDER's (BLE) thread instead of
+        # the receiver's (GUI) thread -- so the QLabel writes below ran off the
+        # main thread and caused native heap corruption / access-violation
+        # crashes. Single-underscore ("_name") is not mangled and binds the
+        # receiver correctly. Verified with a faithful QThread repro. This is
+        # the true root cause behind the long crash saga; neither the earlier
+        # QueuedConnection change nor the super().__init__() fix could work
+        # while these stayed double-underscore.
+        self._device.status_update.connect(self._device_status_update, Qt.ConnectionType.QueuedConnection)
+        self._device.error.connect(self._device_error, Qt.ConnectionType.QueuedConnection)
+        self._device.connected.connect(self._device_connected, Qt.ConnectionType.QueuedConnection)
+        self._device.update_battery.connect(self._update_battery, Qt.ConnectionType.QueuedConnection)
         self._device.shot.connect(self.main_window.gspro_connection.send_shot_worker.run)
-        self._device.launch_monitor_event.connect(self.__launch_monitor_event, Qt.ConnectionType.QueuedConnection)
+        self._device.launch_monitor_event.connect(self._launch_monitor_event, Qt.ConnectionType.QueuedConnection)
 
-    def __launch_monitor_event(self, event: str) -> None:
+    def __log_slot_thread(self, slot_name: str) -> None:
+        # DIAGNOSTIC (2026-06-30): the QueuedConnection fix did not stop the
+        # native heap-corruption/access-violation crashes at these GUI slots.
+        # crash.log stacks show the slot dispatched (queued) on a NON-main
+        # thread, which should be impossible for a main-thread-affine receiver.
+        # Log the actual execution thread vs the GUI thread so one round tells
+        # us definitively whether these widget writes run off the main thread.
+        # Purely additive; remove once the affinity question is settled.
+        try:
+            cur = QThread.currentThread()
+            app = QApplication.instance()
+            gui = app.thread() if app is not None else None
+            logging.debug(
+                f"[THREAD-CHECK] {slot_name} tid={threading.get_ident():#x} "
+                f"qthread={cur} gui_thread={gui} on_gui_thread={cur is gui}")
+        except Exception:
+            logging.exception("[THREAD-CHECK] logging failed")
+
+    def _launch_monitor_event(self, event: str) -> None:
+        self.__log_slot_thread('_launch_monitor_event')
         self.main_window.launch_monitor_event_label.setText(f"LM: {event}")
         self.main_window.launch_monitor_event_label.setStyleSheet(f"QLabel {{ background-color : blue; color : white; }}")
 
@@ -106,7 +136,8 @@ class DeviceLaunchMonitorBluetoothBase(DeviceBase):
         if self.main_window.gspro_connection.connected:
             self.main_window.shot_sent(ball_data)
 
-    def __update_battery(self, battery: int) -> None:
+    def _update_battery(self, battery: int) -> None:
+        self.__log_slot_thread('_update_battery')
         self.main_window.launch_monitor_battery_label.setText(f"Battery: {battery}")
         if battery > 50:
             color = 'green'
@@ -116,14 +147,14 @@ class DeviceLaunchMonitorBluetoothBase(DeviceBase):
             color = 'red'
         self.main_window.launch_monitor_battery_label.setStyleSheet(f"QLabel {{ background-color : {color}; color : white; }}")
 
-    def __device_connected(self, status) -> None:
+    def _device_connected(self, status) -> None:
         self.__update_ui(status, 'green', None, 'green', 'Stop', True)
         self._rssi_timer.start()
 
-    def __device_status_update(self, status_message, device_name) -> None:
+    def _device_status_update(self, status_message, device_name) -> None:
         self.__update_ui(status_message, 'orange', device_name, 'red', 'Stop', False)
 
-    def __device_error(self, error) -> None:
+    def _device_error(self, error) -> None:
         if self._device is not None:
             self.__disconnect_device()
             logging.debug(f"Device error: {error}")
