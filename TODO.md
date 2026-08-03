@@ -62,11 +62,20 @@ five session logs end mid-BLE traffic.
       `QLowEnergyController`/`QLowEnergyService` are not thread-safe, so this is
       unsynchronised concurrent access to Qt's WinRT BLE internals. Not yet
       proven by a fix.
-- [ ] **Proposed fix:** drop the `moveToThread` in `bluetooth_device_base.py` so
-      the device is main-affine like the four Qt objects it owns — align the one
-      object that is out of place rather than move the four. `QLowEnergyController`
-      is fully async so nothing blocks the UI, and shot sending already hops to
-      `send_shot_worker` on its own thread.
+- [x] **Fix applied 2026-08-03 (commit `a5e5c1d`):** dropped the `moveToThread` in
+      `bluetooth_device_base.py` so the device is main-affine like the four Qt
+      objects it owns — aligning the one object that was out of place rather than
+      moving the four. `QLowEnergyController` is fully async so nothing blocks the
+      UI, and shot sending already hops to `send_shot_worker` on its own thread.
+      Verified: no sleeps or blocking waits anywhere in `src/bluetooth/`.
+- [ ] **VALIDATE over a real round.** Success = every `[BLE-AFFINITY]` line in the
+      session log reports `same_as_gui=True`, **and** zero new dumps in
+      `%LOCALAPPDATA%\CrashDumps`. If it still crashes, rerun
+      `tools/analyze_dump.py` on the newest dump and check whether the faulting
+      module is still `Qt6Bluetooth.dll`.
+- [ ] Watch for regressions from running BLE on the GUI thread: UI responsiveness
+      during shots, and that the mid-round BLE auto-reconnect still works (a
+      device-side drop should rescan and recover in ~15 s, as on 06-13).
 - [ ] **Secondary suspect:** `BluetoothDeviceRssiScanner` runs a full
       `QBluetoothDeviceDiscoveryAgent` scan **every 5 s** on the main thread for
       the whole session, concurrent with the live connection. Cheap to disable as

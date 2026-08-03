@@ -11,6 +11,34 @@ upstream**.
 Focus: eliminate the recurring "have to reset the connector" problem, and make
 the app buildable from a clean clone.
 
+### Fixed — access violations inside Qt6Bluetooth.dll: split thread affinity (NOT yet field-validated)
+- A separate, older native crash from the GUI-thread one below, present since
+  2026-06-09 and masked by it. Five crashes on 2026-08-02, **all five dumps
+  identical**: `EXCEPTION_ACCESS_VIOLATION` at `KERNELBASE.dll +0xc1ada` raised
+  from `Qt6Bluetooth.dll +0x39627` / `+0xcb8cc`, with `faulthandler` reporting
+  **no `Current thread`** — a native thread with no Python frames. Four of the
+  five session logs end mid-BLE traffic.
+- **Root cause:** `BluetoothDeviceBase.__init__` moved itself to its own
+  `QThread`, but that moved **only that QObject**. `connect_device()` is called
+  from the main thread, so the `QLowEnergyController` and the heartbeat timer
+  were created there with main affinity, and the three `BluetoothDeviceService`
+  wrappers are constructed parentless in `R10Device.__init__` *before* the move,
+  so they were never moved either. Every signal between them was then
+  cross-thread and auto-resolved to a queued connection, which ran the *work* on
+  the BLE thread against *objects* owned by main — `writeCharacteristic` on a
+  main-affine service, `createServiceObject()` on a main-affine controller, and
+  BLE writes from the notification handler. `QLowEnergyController` and
+  `QLowEnergyService` are not thread-safe, so this was unsynchronised concurrent
+  access to Qt's WinRT BLE internals.
+- **Fix:** drop the `moveToThread` so the device is main-affine like the four Qt
+  objects it owns — aligning the one object that was out of place rather than
+  moving the four. Nothing in the bluetooth package blocks (no sleeps or waits)
+  and `QLowEnergyController` is fully asynchronous, so the GUI thread is not held
+  up; shot sending already hops to `send_shot_worker` on its own thread.
+- Adds a `BLE-AFFINITY` diagnostic logging each object's owning thread once per
+  connect. Success on the next round = every line reports `same_as_gui=True` and
+  no new dumps in `%LOCALAPPDATA%\CrashDumps`.
+
 ### Fixed — cross-thread GUI access, ACTUAL root cause: name-mangled slots defeat QueuedConnection (supersedes the two sections below)
 - The `QueuedConnection` change below was necessary but **could never work on its
   own**, and neither could the `super().__init__()` fix: after both were applied
