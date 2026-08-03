@@ -3,6 +3,7 @@ import logging
 
 from PySide6.QtBluetooth import QLowEnergyController, QBluetoothDeviceInfo, QBluetoothUuid, QLowEnergyService
 from PySide6.QtCore import QObject, Signal, QTimer, QThread
+from PySide6.QtWidgets import QApplication
 from typing import Union
 
 from src.appdata import AppDataPaths
@@ -48,15 +49,69 @@ class BluetoothDeviceBase(QObject):
         self._settings: Settings = Settings(self._app_paths)
         self._armed: bool = False
         self._current_club: str = ''
-        self._thread: QThread = QThread()
-        self.moveToThread(self._thread)
-        self._thread.start()
+        # NOTE: this object deliberately stays on the thread that created it (the
+        # GUI thread). It used to do:
+        #     self._thread = QThread(); self.moveToThread(self._thread); self._thread.start()
+        # but that moved ONLY this QObject -- every Qt Bluetooth object it owns
+        # stayed on the main thread:
+        #   * connect_device() is called from the main thread (see
+        #     DeviceLaunchMonitorBluetoothR10.device_found), so the
+        #     QLowEnergyController from createCentral() and the _heartbeat_timer
+        #     are created there and have main-thread affinity;
+        #   * the BluetoothDeviceService wrappers are constructed parentless in
+        #     R10Device.__init__ *before* this line ran, so moveToThread never
+        #     moved them either.
+        # Every signal between them was therefore cross-thread and auto-resolved
+        # to a queued connection, which ran the *work* on the BLE thread against
+        # *objects* owned by the main thread:
+        #     _heartbeat_timer.timeout -> _heartbeat   => writeCharacteristic on a
+        #                                                 main-affine service
+        #     discoveryFinished -> __connect_to_services
+        #                                              => createServiceObject() on a
+        #                                                 main-affine controller
+        #     characteristicChanged -> _interface_handler
+        #                                              => BLE writes off-thread
+        # QLowEnergyController and QLowEnergyService are NOT thread-safe and must
+        # only be used on the thread that owns them, so this was unsynchronised
+        # concurrent access to Qt's WinRT BLE internals -- the access violations
+        # raised from Qt6Bluetooth.dll. Keeping this object on the main thread
+        # aligns the one object that was out of place instead of moving the four
+        # Qt objects it owns. Nothing here blocks: QLowEnergyController is fully
+        # asynchronous, and shot sending already hops to send_shot_worker on its
+        # own thread (see GSProConnection).
 
     def shutdown(self) -> None:
         print(f'{self.__class__.__name__} shutdown')
-        self._thread.quit()
-        self._thread.wait()
-        #self._thread.deleteLater()
+
+    def __log_affinity(self) -> None:
+        # DIAGNOSTIC (2026-08-03): the access violations raised from
+        # Qt6Bluetooth.dll are believed to come from the device, its controller,
+        # its services and its heartbeat timer living on DIFFERENT threads, so
+        # BLE calls crossed threads into objects that are not thread-safe. Log
+        # each object's owning thread once per connect. After the moveToThread
+        # removal these must ALL report the same thread as the GUI thread.
+        # Remove once the crash is confirmed fixed over a real round.
+        try:
+            app = QApplication.instance()
+            gui = app.thread() if app is not None else None
+
+            def where(obj):
+                try:
+                    t = obj.thread()
+                except Exception:
+                    return 'n/a'
+                return f"{t.objectName() or t} same_as_gui={t is gui}"
+
+            logging.debug(
+                f"[BLE-AFFINITY] current={QThread.currentThread().objectName() or QThread.currentThread()} "
+                f"gui={gui}")
+            logging.debug(f"[BLE-AFFINITY]   device      : {where(self)}")
+            logging.debug(f"[BLE-AFFINITY]   controller  : {where(self._controller)}")
+            logging.debug(f"[BLE-AFFINITY]   heartbeat   : {where(self._heartbeat_timer)}")
+            for i, service in enumerate(self._services or []):
+                logging.debug(f"[BLE-AFFINITY]   service[{i}]  : {where(service)}")
+        except Exception:
+            logging.exception("[BLE-AFFINITY] logging failed")
 
     def _sensor_address(self) -> str:
         return self._controller.remoteAddress().toString()
@@ -89,6 +144,9 @@ class BluetoothDeviceBase(QObject):
         self._heartbeat_timer.setInterval(self.heartbeat_interval)
         self._heartbeat_timer.timeout.connect(self._heartbeat)
         self._heartbeat_timer.start()
+        # Log affinity last, so the heartbeat timer reported is the one actually
+        # in use (connect_device replaces the instance created in __init__).
+        self.__log_affinity()
 
     def _connected(self) -> None:
         self.connected.emit('Connected')
